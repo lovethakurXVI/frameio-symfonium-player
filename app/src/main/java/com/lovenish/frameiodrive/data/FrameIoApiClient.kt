@@ -76,22 +76,28 @@ class FrameIoApiClient(private val tokenStore: ImsTokenStore) {
         )
     }
 
-    private suspend fun authorizedGet(urlString: String, token: String): String? {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Accept", "application/json")
-        }
-        return if (conn.responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
-            val refreshed = tokenStore.getValidAccessToken(forceRefresh = true) ?: return null
-            val retry = (URL(urlString).openConnection() as HttpURLConnection).apply {
+    private suspend fun authorizedGet(urlString: String, token: String): String? =
+    withContext(Dispatchers.IO) {
+        fun open(bearer: String): HttpURLConnection =
+            (URL(urlString).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("Authorization", "Bearer $refreshed")
+                setRequestProperty("Authorization", "Bearer $bearer")
                 setRequestProperty("Accept", "application/json")
             }
-            retry.inputStream.bufferedReader().use { it.readText() }
-        } else {
-            conn.inputStream.bufferedReader().use { it.readText() }
+
+        var conn = open(token)
+        try {
+            if (conn.responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                conn.disconnect()
+                val refreshed = tokenStore.getValidAccessToken(forceRefresh = true) ?: return@withContext null
+                conn = open(refreshed)
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }
+            if (code in 200..299) body else null
+        } finally {
+            conn.disconnect()
         }
     }
 }
