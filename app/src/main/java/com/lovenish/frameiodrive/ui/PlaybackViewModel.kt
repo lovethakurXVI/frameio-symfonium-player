@@ -5,6 +5,8 @@ import android.content.ComponentName
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.lovenish.frameiodrive.auth.ImsCredentials
@@ -19,6 +21,17 @@ import kotlinx.coroutines.launch
 class PlaybackViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = UnifiedLibraryRepository(app)
     private var controller: MediaController? = null
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _isPlaying.value = isPlaying
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val id = mediaItem?.mediaId ?: return
+            _currentTrack.value = _queue.value.firstOrNull { it.id == id }
+        }
+    }
 
     val localTracks = repository.localTracks
     val frameIoNodes = repository.frameIoNodes
@@ -46,7 +59,13 @@ class PlaybackViewModel(app: Application) : AndroidViewModel(app) {
         val token = SessionToken(ctx, ComponentName(ctx, PlaybackLibraryService::class.java))
         val future = MediaController.Builder(ctx, token).buildAsync()
         future.addListener({
-            controller = runCatching { future.get() }.getOrNull()
+            val ctrl = runCatching { future.get() }.getOrNull() ?: return@addListener
+            controller = ctrl
+            ctrl.addListener(playerListener)
+            _isPlaying.value = ctrl.isPlaying
+            ctrl.currentMediaItem?.mediaId?.let { activeId ->
+                _currentTrack.value = _queue.value.firstOrNull { it.id == activeId }
+            }
         }, ContextCompat.getMainExecutor(ctx))
     }
 
@@ -75,7 +94,6 @@ class PlaybackViewModel(app: Application) : AndroidViewModel(app) {
             setMediaItems(tracks.map { it.toMediaItem() }, startIndex, 0L)
             prepare()
             play()
-            _isPlaying.value = true
         }
     }
 
@@ -83,16 +101,16 @@ class PlaybackViewModel(app: Application) : AndroidViewModel(app) {
         controller?.let { ctrl ->
             if (ctrl.isPlaying) {
                 ctrl.pause()
-                _isPlaying.value = false
             } else {
                 ctrl.play()
-                _isPlaying.value = true
             }
         }
     }
 
     override fun onCleared() {
+        controller?.removeListener(playerListener)
         controller?.release()
+        controller = null
         super.onCleared()
     }
 }
