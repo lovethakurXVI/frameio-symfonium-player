@@ -19,9 +19,10 @@ object MediaCacheManager {
     fun getCache(context: Context, maxBytes: Long = 1024L * 1024L * 1024L): SimpleCache {
         return cache ?: synchronized(this) {
             cache ?: run {
-                val cacheDir = File(context.cacheDir, "media3_audio_cache")
+                val appContext = context.applicationContext
+                val cacheDir = File(appContext.cacheDir, "media3_audio_cache")
                 val evictor = LeastRecentlyUsedCacheEvictor(maxBytes)
-                val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
+                val dbProvider = StandaloneDatabaseProvider(appContext)
                 SimpleCache(cacheDir, evictor, dbProvider).also { cache = it }
             }
         }
@@ -32,17 +33,25 @@ object MediaCacheManager {
         context: Context,
         tokenStore: ImsTokenStore
     ): CacheDataSource.Factory {
-        val token = tokenStore.load().accessToken
-        val headers = buildMap {
-            if (token.isNotBlank()) put("Authorization", "Bearer $token")
-        }
         val upstream = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
+
+        val currentToken = tokenStore.load().accessToken
+        if (currentToken.isNotBlank()) {
+            upstream.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $currentToken"))
+        }
 
         return CacheDataSource.Factory()
             .setCache(getCache(context))
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun releaseCache() {
+        synchronized(this) {
+            runCatching { cache?.release() }
+            cache = null
+        }
     }
 }
